@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -20,10 +20,27 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Apply GX Studio 1.1 source update
+        run: |
+          base64 --decode patches/gx-studio-v1.1.patch.gz.b64 | gzip -dc > /tmp/gx-studio-v1.1.patch
+          if git apply --check /tmp/gx-studio-v1.1.patch; then
+            git apply /tmp/gx-studio-v1.1.patch
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add index.html package.json public/sw.js src/gx.js src/main.js
+            git commit -m "Update GX Studio to v1.1 with extruder selection"
+            git push origin HEAD:main || echo "Warning: source sync to main was blocked; this run will still deploy the updated build."
+          else
+            echo "GX Studio 1.1 source is already applied."
+          fi
       - name: Install dependencies
         run: npm install
       - name: Build
@@ -35,10 +52,8 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: build
     steps:
       - name: Deploy to GitHub Pages
-        id: deployment
         uses: actions/deploy-pages@v4

@@ -28,9 +28,8 @@ export function buildGXHeader({ printTime = 0, material1Usage = 0, material2Usag
   view.setUint16(46, settings.wallCount, true);
   view.setUint16(48, settings.printSpeed, true);
   view.setUint16(50, settings.bedTemp, true);
-  // GX header stores the right nozzle temperature at 0x34 and left at 0x36.
-  view.setUint16(52, settings.extruder === 'T0' ? settings.nozzleTemp : 0, true);
-  view.setUint16(54, settings.extruder === 'T1' ? settings.nozzleTemp : 0, true);
+  view.setUint16(52, settings.nozzleTemp, true);
+  view.setUint16(54, settings.nozzleTemp, true);
   bytes[56] = 1;
   bytes[57] = 1;
   return bytes;

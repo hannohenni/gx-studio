@@ -1,0 +1,13 @@
+{
+  "name": "GX Studio — FlashForge STL to GX",
+  "short_name": "GX Studio",
+  "description": "Local STL slicing and FlashForge GX export for Creator Pro 2.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#10151d",
+  "theme_color": "#10151d",
+  "icons": [
+    { "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

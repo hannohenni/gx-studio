@@ -1,0 +1,601 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { createGXBlob, formatDuration, parseGcodeStats } from './gx.js';
+import './styles.css';
+
+const BUILD_VOLUME = { x: 200, y: 148, z: 150 };
+const $ = (id) => document.getElementById(id);
+const ui = {
+  fileInput: $('fileInput'), chooseFile: $('chooseFile'), dropPrompt: $('dropPrompt'), viewerCard: $('viewerCard'),
+  modelCanvas: $('modelCanvas'), modelActions: $('modelActions'), viewerHud: $('viewerHud'), viewerBottom: $('viewerBottom'),
+  modelFileName: $('modelFileName'), modelDimensions: $('modelDimensions'), modelSummary: $('modelSummary'),
+  dimX: $('dimX'), dimY: $('dimY'), dimZ: $('dimZ'), fitStatus: $('fitStatus'), fitWarning: $('fitWarning'),
+  orientationPanel: $('orientationPanel'), rotateLeft: $('rotateLeft'), rotateRight: $('rotateRight'), resetView: $('resetView'),
+  rotX: $('rotX'), rotY: $('rotY'), scalePct: $('scalePct'), resetOrientation: $('resetOrientation'),
+  supportEnable: $('supportEnable'), supportSettings: $('supportSettings'), material: $('material'), nozzleTemp: $('nozzleTemp'),
+  bedTemp: $('bedTemp'), filamentDiameter: $('filamentDiameter'), layerHeight: $('layerHeight'), wallCount: $('wallCount'),
+  topLayers: $('topLayers'), bottomLayers: $('bottomLayers'), infillDensity: $('infillDensity'), infillPattern: $('infillPattern'),
+  supportType: $('supportType'), supportAngle: $('supportAngle'), supportDensity: $('supportDensity'), adhesionType: $('adhesionType'),
+  printSpeed: $('printSpeed'), travelSpeed: $('travelSpeed'), sliceButton: $('sliceButton'), sliceState: $('sliceState'),
+  sliceStateText: $('sliceStateText'), progressTrack: $('progressTrack'), progressBar: $('progressBar'), toast: $('toast'),
+  resultPanel: $('resultPanel'), resultTime: $('resultTime'), resultMaterial: $('resultMaterial'), resultLayers: $('resultLayers'),
+  resultFilename: $('resultFilename'), downloadGX: $('downloadGX'), downloadGcode: $('downloadGcode')
+};
+
+let renderer;
+let scene;
+let camera;
+let controls;
+let modelMesh = null;
+let modelEdges = null;
+let baseGeometry = null;
+let currentGeometry = null;
+let currentFileName = '';
+let currentBounds = null;
+let rotation = { x: 0, y: 0, z: 0 };
+let modelScale = 1;
+let gxBlob = null;
+let rawGcode = '';
+let slicerModule = null;
+let toastTimer;
+
+initViewer();
+wireEvents();
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch((error) => console.warn('Offline cache unavailable:', error)));
+}
+
+function initViewer() {
+  const canvas = ui.modelCanvas;
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(canvas.clientWidth || 900, canvas.clientHeight || 560, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.setClearColor(0x1a2531, 1);
+
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x1a2531);
+  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 2000);
+  camera.up.set(0, 0, 1);
+  camera.position.set(190, -220, 180);
+
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.075;
+  controls.target.set(0, 0, 18);
+  controls.minDistance = 35;
+  controls.maxDistance = 900;
+
+  scene.add(new THREE.AmbientLight(0xffffff, 1.65));
+  const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
+  keyLight.position.set(-80, -110, 180);
+  scene.add(keyLight);
+  const fillLight = new THREE.DirectionalLight(0x78b8cf, 0.85);
+  fillLight.position.set(120, 80, 85);
+  scene.add(fillLight);
+
+  const bed = new THREE.Mesh(
+    new THREE.PlaneGeometry(BUILD_VOLUME.x, BUILD_VOLUME.y),
+    new THREE.MeshStandardMaterial({ color: 0x263542, roughness: 0.92, metalness: 0.08, side: THREE.DoubleSide })
+  );
+  bed.position.z = -0.5;
+  scene.add(bed);
+  const grid = new THREE.GridHelper(200, 20, 0x566879, 0x354656);
+  grid.rotation.x = Math.PI / 2;
+  grid.position.z = -0.42;
+  scene.add(grid);
+
+  const outlinePoints = [
+    new THREE.Vector3(-100, -74, 0), new THREE.Vector3(100, -74, 0),
+    new THREE.Vector3(100, 74, 0), new THREE.Vector3(-100, 74, 0),
+    new THREE.Vector3(-100, -74, 0)
+  ];
+  const bedOutline = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(outlinePoints),
+    new THREE.LineBasicMaterial({ color: 0x8398a7, transparent: true, opacity: 0.75 })
+  );
+  scene.add(bedOutline);
+
+  const axes = new THREE.AxesHelper(25);
+  axes.position.set(-88, -62, 0.15);
+  scene.add(axes);
+
+  const resizeObserver = new ResizeObserver(() => resizeViewer());
+  resizeObserver.observe(ui.viewerCard);
+  window.addEventListener('resize', resizeViewer);
+  animate();
+}
+
+function resizeViewer() {
+  const width = Math.max(1, ui.viewerCard.clientWidth);
+  const height = Math.max(1, ui.viewerCard.clientHeight);
+  renderer.setSize(width, height, false);
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+function wireEvents() {
+  ui.chooseFile.addEventListener('click', () => ui.fileInput.click());
+  ui.fileInput.addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    if (file) await loadSTL(file);
+    ui.fileInput.value = '';
+  });
+
+  for (const eventName of ['dragenter', 'dragover']) {
+    ui.viewerCard.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      ui.viewerCard.classList.add('dragover');
+    });
+  }
+  for (const eventName of ['dragleave', 'drop']) {
+    ui.viewerCard.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      ui.viewerCard.classList.remove('dragover');
+    });
+  }
+  ui.viewerCard.addEventListener('drop', async (event) => {
+    const file = [...(event.dataTransfer?.files || [])].find((item) => item.name.toLowerCase().endsWith('.stl'));
+    if (file) await loadSTL(file);
+    else showToast('Please drop an STL file.');
+  });
+
+  ui.rotateLeft.addEventListener('click', () => { rotation.z += Math.PI / 2; refreshTransformedModel(); });
+  ui.rotateRight.addEventListener('click', () => { rotation.z -= Math.PI / 2; refreshTransformedModel(); });
+  ui.rotX.addEventListener('click', () => { rotation.x += Math.PI / 2; refreshTransformedModel(); });
+  ui.rotY.addEventListener('click', () => { rotation.y += Math.PI / 2; refreshTransformedModel(); });
+  ui.resetOrientation.addEventListener('click', () => {
+    rotation = { x: 0, y: 0, z: 0 };
+    modelScale = 1;
+    ui.scalePct.value = '100';
+    refreshTransformedModel();
+  });
+  ui.scalePct.addEventListener('change', () => {
+    const value = Number(ui.scalePct.value);
+    if (!Number.isFinite(value) || value < 10 || value > 300) {
+      ui.scalePct.value = String(Math.round(modelScale * 100));
+      showToast('Scale must be between 10% and 300%.');
+      return;
+    }
+    modelScale = value / 100;
+    refreshTransformedModel();
+  });
+  ui.resetView.addEventListener('click', fitCamera);
+
+  ui.supportEnable.addEventListener('change', () => {
+    ui.supportSettings.classList.toggle('disabled', !ui.supportEnable.checked);
+  });
+  ui.material.addEventListener('change', applyMaterialPreset);
+  ui.sliceButton.addEventListener('click', sliceModel);
+  ui.downloadGX.addEventListener('click', () => {
+    if (!gxBlob) return;
+    downloadBlob(gxBlob, outputFileName('.gx'));
+  });
+  ui.downloadGcode.addEventListener('click', () => {
+    if (!rawGcode) return;
+    downloadBlob(new Blob([rawGcode], { type: 'text/plain;charset=utf-8' }), outputFileName('.gcode'));
+  });
+}
+
+async function loadSTL(file) {
+  if (!file.name.toLowerCase().endsWith('.stl')) {
+    showToast('Only STL files are supported.');
+    return;
+  }
+  try {
+    setState('Loading STL…', 'working');
+    const input = await file.arrayBuffer();
+    const geometry = new STLLoader().parse(input);
+    if (!geometry?.attributes?.position || geometry.attributes.position.count < 3) {
+      throw new Error('This STL file does not contain a readable triangle mesh.');
+    }
+    geometry.computeVertexNormals();
+    baseGeometry?.dispose();
+    baseGeometry = geometry;
+    currentFileName = file.name.replace(/\.stl$/i, '');
+    rotation = { x: 0, y: 0, z: 0 };
+    modelScale = 1;
+    ui.scalePct.value = '100';
+    ui.dropPrompt.hidden = true;
+    ui.viewerHud.hidden = false;
+    ui.viewerBottom.hidden = false;
+    ui.modelActions.hidden = false;
+    ui.modelSummary.hidden = false;
+    ui.orientationPanel.hidden = false;
+    ui.modelFileName.textContent = file.name;
+    ui.resultPanel.hidden = true;
+    gxBlob = null;
+    rawGcode = '';
+    ui.sliceButton.disabled = false;
+    refreshTransformedModel();
+    if (fitsBuildVolume(currentBounds)) setState('Ready to slice', '');
+    showToast('STL loaded. Check the build-volume fit, then slice.');
+  } catch (error) {
+    console.error(error);
+    setState('Could not load STL', 'error');
+    showToast(error.message || 'The STL could not be loaded.');
+  }
+}
+
+function refreshTransformedModel() {
+  if (!baseGeometry) return;
+  const geometry = baseGeometry.clone();
+  geometry.scale(modelScale, modelScale, modelScale);
+  geometry.rotateX(rotation.x);
+  geometry.rotateY(rotation.y);
+  geometry.rotateZ(rotation.z);
+  geometry.computeBoundingBox();
+  let bounds = geometry.boundingBox;
+  const centerX = (bounds.min.x + bounds.max.x) / 2;
+  const centerY = (bounds.min.y + bounds.max.y) / 2;
+  const minZ = bounds.min.z;
+  geometry.translate(-centerX, -centerY, -minZ);
+  geometry.computeBoundingBox();
+  geometry.computeVertexNormals();
+
+  if (currentGeometry) currentGeometry.dispose();
+  currentGeometry = geometry;
+  currentBounds = geometry.boundingBox.clone();
+
+  if (!modelMesh) {
+    const material = new THREE.MeshStandardMaterial({ color: 0xa6c9d0, metalness: 0.12, roughness: 0.48 });
+    modelMesh = new THREE.Mesh(geometry, material);
+    scene.add(modelMesh);
+  } else {
+    modelMesh.geometry = geometry;
+  }
+  if (modelEdges) {
+    scene.remove(modelEdges);
+    modelEdges.geometry.dispose();
+    modelEdges.material.dispose();
+  }
+  modelEdges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(geometry, 28),
+    new THREE.LineBasicMaterial({ color: 0xd8eef0, transparent: true, opacity: 0.24 })
+  );
+  scene.add(modelEdges);
+  fitCamera(false);
+  updateDimensions();
+  renderer.render(scene, camera);
+}
+
+function updateDimensions() {
+  const size = currentBounds.getSize(new THREE.Vector3());
+  const x = size.x;
+  const y = size.y;
+  const z = size.z;
+  const fits = x <= BUILD_VOLUME.x && y <= BUILD_VOLUME.y && z <= BUILD_VOLUME.z;
+  ui.dimX.textContent = `${x.toFixed(1)} mm`;
+  ui.dimY.textContent = `${y.toFixed(1)} mm`;
+  ui.dimZ.textContent = `${z.toFixed(1)} mm`;
+  ui.modelDimensions.textContent = `${x.toFixed(1)} × ${y.toFixed(1)} × ${z.toFixed(1)} mm`;
+  ui.fitStatus.textContent = fits ? 'Fits build volume' : 'Too large';
+  ui.fitStatus.parentElement.classList.toggle('outside', !fits);
+  ui.fitWarning.hidden = fits;
+  ui.sliceButton.disabled = !fits;
+  if (!fits) setState('Model exceeds build volume', 'error');
+  else setState('Ready to slice', '');
+}
+
+function fitCamera(reset = true) {
+  if (!currentBounds) {
+    controls.target.set(0, 0, 18);
+    camera.position.set(190, -220, 180);
+    controls.update();
+    return;
+  }
+  const size = currentBounds.getSize(new THREE.Vector3());
+  const maxDimension = Math.max(size.x, size.y, size.z, 20);
+  const distance = Math.max(90, maxDimension * 2.35);
+  const targetZ = Math.max(4, size.z / 2);
+  controls.target.set(0, 0, targetZ);
+  if (reset) {
+    camera.position.set(distance * 0.82, -distance, distance * 0.76 + targetZ);
+  } else {
+    camera.position.set(distance * 0.82, -distance, distance * 0.76 + targetZ);
+  }
+  camera.near = Math.max(0.1, distance / 1000);
+  camera.far = Math.max(2000, distance * 20);
+  camera.updateProjectionMatrix();
+  controls.update();
+}
+
+function applyMaterialPreset() {
+  const presets = {
+    PLA: { nozzle: 210, bed: 40 },
+    PETG: { nozzle: 235, bed: 75 },
+    ABS: { nozzle: 240, bed: 100 }
+  };
+  const preset = presets[ui.material.value];
+  ui.nozzleTemp.value = String(preset.nozzle);
+  ui.bedTemp.value = String(preset.bed);
+}
+
+function readSettings() {
+  const n = (element, fallback) => {
+    const value = Number(element.value);
+    return Number.isFinite(value) ? value : fallback;
+  };
+  const settings = {
+    nozzleTemp: n(ui.nozzleTemp, 210),
+    bedTemp: n(ui.bedTemp, 40),
+    filamentDiameter: n(ui.filamentDiameter, 1.75),
+    layerHeight: n(ui.layerHeight, 0.12),
+    wallCount: n(ui.wallCount, 3),
+    topLayers: n(ui.topLayers, 4),
+    bottomLayers: n(ui.bottomLayers, 4),
+    infillDensity: n(ui.infillDensity, 15),
+    infillPattern: ui.infillPattern.value,
+    supportEnable: ui.supportEnable.checked,
+    supportType: ui.supportType.value,
+    supportAngle: n(ui.supportAngle, 55),
+    supportDensity: n(ui.supportDensity, 15),
+    adhesionType: ui.adhesionType.value,
+    printSpeed: n(ui.printSpeed, 50),
+    travelSpeed: n(ui.travelSpeed, 70),
+    material: ui.material.value
+  };
+  if (settings.layerHeight < 0.1 || settings.layerHeight > 0.4) throw new Error('Layer height must be between 0.10 and 0.40 mm.');
+  if (settings.filamentDiameter < 1.5 || settings.filamentDiameter > 3) throw new Error('Filament diameter is outside the supported range.');
+  if (settings.nozzleTemp < 170 || settings.nozzleTemp > 240) throw new Error('Nozzle temperature must be between 170 and 240 °C for this printer profile.');
+  if (settings.bedTemp < 0 || settings.bedTemp > 120) throw new Error('Bed temperature must be between 0 and 120 °C.');
+  return settings;
+}
+
+function makeCreatorPro2StartGcode(settings) {
+  const maxX = Math.max(Math.abs(currentBounds.min.x), Math.abs(currentBounds.max.x));
+  const maxY = Math.max(Math.abs(currentBounds.min.y), Math.abs(currentBounds.max.y));
+  const maxZ = currentBounds.max.z;
+  const fmt = (value) => Number(value).toFixed(2);
+  const firstLayerTemp = settings.adhesionType === 'raft' ? settings.nozzleTemp + 5 : settings.nozzleTemp;
+  return [
+    `M118 X${fmt(maxX)} Y${fmt(maxY)} Z${fmt(maxZ)} T0`,
+    `M140 S${settings.bedTemp} T0`,
+    `M104 S${firstLayerTemp} T0`,
+    'M104 S0 T1',
+    'M107',
+    'G90',
+    'G28',
+    'M132 X Y Z A B',
+    'G1 Z50.000 F420',
+    'G161 X Y F3300',
+    'M7 T0',
+    'M6 T0',
+    'M651 S255'
+  ].join('\n');
+}
+
+function makeCreatorPro2EndGcode() {
+  return [
+    'M107',
+    'M104 S0 T0',
+    'M140 S0 T0',
+    'G162 Z F1800',
+    'G28 X Y',
+    'M132 X Y A B',
+    'M652',
+    'G91',
+    'M18'
+  ].join('\n');
+}
+
+function makeOverrides(settings) {
+  const overrides = [];
+  const add = (key, value, scope = undefined) => {
+    const entry = { key, value: String(value) };
+    if (scope) entry.scope = scope;
+    overrides.push(entry);
+  };
+
+  // Creator Pro 2: centered coordinate system, one active right-hand tool (T0).
+  add('machine_width', BUILD_VOLUME.x);
+  add('machine_depth', BUILD_VOLUME.y);
+  add('machine_height', BUILD_VOLUME.z);
+  add('machine_center_is_zero', 'true');
+  add('machine_gcode_flavor', 'RepRap (Marlin/Sprinter)');
+  add('machine_heated_bed', 'true');
+  add('machine_start_gcode', makeCreatorPro2StartGcode(settings));
+  add('machine_end_gcode', makeCreatorPro2EndGcode());
+
+  // General slicing settings.
+  add('layer_height', settings.layerHeight);
+  add('wall_line_count', settings.wallCount);
+  add('top_layers', settings.topLayers);
+  add('bottom_layers', settings.bottomLayers);
+  add('infill_sparse_density', settings.infillDensity);
+  add('infill_pattern', settings.infillPattern);
+  add('speed_print', settings.printSpeed);
+  add('speed_travel', settings.travelSpeed);
+  add('support_enable', settings.supportEnable ? 'true' : 'false');
+  add('support_type', settings.supportType);
+  add('support_angle', settings.supportAngle);
+  add('support_infill_rate', settings.supportDensity);
+  add('support_interface_enable', settings.supportEnable ? 'true' : 'false');
+  add('support_z_distance', Math.max(settings.layerHeight, 0.2));
+  add('adhesion_type', settings.adhesionType);
+  add('initial_layer_print_speed', Math.min(25, settings.printSpeed));
+
+  // The chosen Cura definition has one extruder. Its output is post-processed
+  // into the Creator Pro 2's T0 startup and shutdown dialect above.
+  add('machine_nozzle_size', 0.4, 'e0');
+  add('material_diameter', settings.filamentDiameter, 'e0');
+  add('material_print_temperature', settings.nozzleTemp, 'e0');
+  add('material_print_temperature_layer_0', settings.adhesionType === 'raft' ? settings.nozzleTemp + 5 : settings.nozzleTemp, 'e0');
+  add('material_bed_temperature', settings.bedTemp, 'e0');
+  add('material_bed_temperature_layer_0', settings.bedTemp, 'e0');
+  add('retraction_enable', 'true', 'e0');
+  add('retraction_amount', 2.0, 'e0');
+  add('retraction_speed', 25, 'e0');
+  add('material_flow', 100, 'e0');
+  return overrides;
+}
+
+async function sliceModel() {
+  if (!currentGeometry) return;
+  let settings;
+  try {
+    settings = readSettings();
+  } catch (error) {
+    showToast(error.message);
+    return;
+  }
+  if (ui.sliceButton.disabled) {
+    showToast('The model must fit inside the build volume before slicing.');
+    return;
+  }
+
+  ui.sliceButton.disabled = true;
+  ui.resultPanel.hidden = true;
+  ui.progressTrack.hidden = false;
+  ui.progressBar.style.width = '0%';
+  setState('Starting Cura Engine…', 'working');
+  try {
+    const meshForExport = new THREE.Mesh(currentGeometry, new THREE.MeshBasicMaterial());
+    meshForExport.updateMatrixWorld(true);
+    const exported = new STLExporter().parse(meshForExport, { binary: true });
+    meshForExport.material.dispose();
+    const stlBuffer = exported.buffer.slice(exported.byteOffset, exported.byteOffset + exported.byteLength);
+
+    const [{ CuraWASM }, { resolveDefinition }] = await Promise.all([
+      import('cura-wasm'),
+      import('cura-wasm-definitions')
+    ]);
+    setState('Loading slicer engine…', 'working');
+    const slicer = new CuraWASM({
+      definition: resolveDefinition('ultimaker2'),
+      overrides: makeOverrides(settings),
+      transfer: true,
+      verbose: false
+    });
+    slicer.on('progress', (percent) => {
+      const safe = Math.max(0, Math.min(100, Number(percent) || 0));
+      ui.progressBar.style.width = `${safe}%`;
+      setState(`Slicing model… ${safe}%`, 'working');
+    });
+
+    let sliceResult;
+    try {
+      sliceResult = await slicer.slice(stlBuffer, 'stl');
+    } finally {
+      try { await slicer.destroy(); } catch (destroyError) { console.warn('Slicer cleanup warning:', destroyError); }
+    }
+
+    const gcode = new TextDecoder().decode(sliceResult.gcode);
+    if (!gcode.trim() || !/\bG[01]\b/i.test(gcode)) throw new Error('The slicer returned an empty or invalid G-code file.');
+    const sourceStats = parseGcodeStats(gcode);
+    const wasmMeta = sliceResult.metadata || {};
+    const metadata = {
+      printTime: Number(wasmMeta.printTime) || sourceStats.printTime || 0,
+      material1Usage: Number(wasmMeta.material1Usage) || Math.round(sourceStats.filamentVolume) || 0,
+      material2Usage: Number(wasmMeta.material2Usage) || 0
+    };
+    const headerComments = makeGXComments(settings, metadata, sourceStats);
+    const finalGcode = `${headerComments}\n${gcode}`;
+    const thumbCanvas = createThumbnailCanvas();
+    gxBlob = createGXBlob({ gcode: finalGcode, thumbnailCanvas: thumbCanvas, metadata, settings });
+    rawGcode = finalGcode;
+
+    ui.resultTime.textContent = formatDuration(metadata.printTime);
+    ui.resultMaterial.textContent = metadata.material1Usage ? `${(metadata.material1Usage / 1000).toFixed(2)} cm³` : 'See G-code';
+    const layers = sourceStats.layerCount || Math.ceil(currentBounds.max.z / settings.layerHeight);
+    ui.resultLayers.textContent = String(layers);
+    ui.resultFilename.textContent = outputFileName('.gx');
+    ui.resultPanel.hidden = false;
+    ui.progressBar.style.width = '100%';
+    setState('GX file generated', '');
+    showToast('GX file is ready. Review it before printing.');
+    ui.resultPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (error) {
+    console.error(error);
+    setState('Slicing failed', 'error');
+    showToast(error?.message || 'Slicing failed. Check the console for details.');
+  } finally {
+    ui.sliceButton.disabled = !currentBounds || !fitsBuildVolume(currentBounds);
+    window.setTimeout(() => { ui.progressTrack.hidden = true; }, 900);
+  }
+}
+
+function makeGXComments(settings, metadata, stats) {
+  const now = new Date();
+  const timestamp = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}/${String(now.getFullYear()).slice(-2)} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+  const density = settings.material === 'PLA' ? '1.24' : settings.material === 'PETG' ? '1.27' : '1.04';
+  const lines = [
+    `;generated by GX Studio 1.0 ${timestamp}`,
+    ';machine_type: Creator Pro 2',
+    `;right_extruder_material: ${settings.material}`,
+    `;right_extruder_material_density: ${density}`,
+    `;filament_diameter0: ${settings.filamentDiameter}`,
+    `;right_extruder_temperature: ${settings.nozzleTemp}`,
+    `;layer_height: ${settings.layerHeight}`,
+    `;perimeter_shells: ${settings.wallCount}`,
+    `;top_solid_layers: ${settings.topLayers}`,
+    `;bottom_solid_layers: ${settings.bottomLayers}`,
+    `;fill_density: ${settings.infillDensity}%`,
+    `;fill_pattern: ${settings.infillPattern}`,
+    `;base_print_speed: ${settings.printSpeed}`,
+    `;travel_speed: ${settings.travelSpeed}`,
+    `;platform_temperature: ${settings.bedTemp}`,
+    `;right_extruder_temperature_raft0: ${settings.nozzleTemp + (settings.adhesionType === 'raft' ? 5 : 0)}`,
+    `;layer_count: ${stats.layerCount || Math.ceil(currentBounds.max.z / settings.layerHeight)}`,
+    `;estimated_print_time_seconds: ${Math.round(metadata.printTime || 0)}`,
+    `;support_enabled: ${settings.supportEnable ? 'true' : 'false'}`,
+    `;adhesion_type: ${settings.adhesionType}`,
+    ';start gcode'
+  ];
+  return lines.join('\n');
+}
+
+function createThumbnailCanvas() {
+  // Render once before copying so the preserved WebGL drawing buffer is current.
+  renderer.render(scene, camera);
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 120;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(renderer.domElement, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function fitsBuildVolume(bounds) {
+  const size = bounds.getSize(new THREE.Vector3());
+  return size.x <= BUILD_VOLUME.x && size.y <= BUILD_VOLUME.y && size.z <= BUILD_VOLUME.z;
+}
+
+function outputFileName(extension) {
+  const safeName = (currentFileName || 'model').replace(/[^a-z0-9-_]+/gi, '_').replace(/^_+|_+$/g, '') || 'model';
+  return `${safeName}${extension}`;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function setState(message, mode) {
+  ui.sliceState.classList.remove('working', 'error');
+  if (mode) ui.sliceState.classList.add(mode);
+  ui.sliceStateText.textContent = message;
+}
+
+function showToast(message) {
+  ui.toast.textContent = message;
+  ui.toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => ui.toast.classList.remove('show'), 3200);
+}

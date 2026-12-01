@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gx-studio-shell-v1';
+const CACHE_NAME = 'gx-studio-shell-v2';
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);

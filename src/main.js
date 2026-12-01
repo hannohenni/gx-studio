@@ -14,14 +14,14 @@ const ui = {
   dimX: $('dimX'), dimY: $('dimY'), dimZ: $('dimZ'), fitStatus: $('fitStatus'), fitWarning: $('fitWarning'),
   orientationPanel: $('orientationPanel'), rotateLeft: $('rotateLeft'), rotateRight: $('rotateRight'), resetView: $('resetView'),
   rotX: $('rotX'), rotY: $('rotY'), scalePct: $('scalePct'), resetOrientation: $('resetOrientation'),
-  supportEnable: $('supportEnable'), supportSettings: $('supportSettings'), material: $('material'), nozzleTemp: $('nozzleTemp'),
+  supportEnable: $('supportEnable'), supportSettings: $('supportSettings'), extruder: $('extruder'), extruderChoiceLabel: $('extruderChoiceLabel'), material: $('material'), nozzleTemp: $('nozzleTemp'),
   bedTemp: $('bedTemp'), filamentDiameter: $('filamentDiameter'), layerHeight: $('layerHeight'), wallCount: $('wallCount'),
   topLayers: $('topLayers'), bottomLayers: $('bottomLayers'), infillDensity: $('infillDensity'), infillPattern: $('infillPattern'),
   supportType: $('supportType'), supportAngle: $('supportAngle'), supportDensity: $('supportDensity'), adhesionType: $('adhesionType'),
   printSpeed: $('printSpeed'), travelSpeed: $('travelSpeed'), sliceButton: $('sliceButton'), sliceState: $('sliceState'),
   sliceStateText: $('sliceStateText'), progressTrack: $('progressTrack'), progressBar: $('progressBar'), toast: $('toast'),
   resultPanel: $('resultPanel'), resultTime: $('resultTime'), resultMaterial: $('resultMaterial'), resultLayers: $('resultLayers'),
-  resultFilename: $('resultFilename'), downloadGX: $('downloadGX'), downloadGcode: $('downloadGcode')
+  resultFilename: $('resultFilename'), resultExtruder: $('resultExtruder'), downloadGX: $('downloadGX'), downloadGcode: $('downloadGcode')
 };
 
 let renderer;
@@ -174,6 +174,15 @@ function wireEvents() {
     ui.supportSettings.classList.toggle('disabled', !ui.supportEnable.checked);
   });
   ui.material.addEventListener('change', applyMaterialPreset);
+  ui.extruder.addEventListener('change', () => {
+    updateExtruderLabel();
+    // Never leave an old GX download visible after changing its selected tool.
+    gxBlob = null;
+    rawGcode = '';
+    ui.resultPanel.hidden = true;
+    if (currentGeometry) setState('Extruder changed — slice again', '');
+  });
+  updateExtruderLabel();
   ui.sliceButton.addEventListener('click', sliceModel);
   ui.downloadGX.addEventListener('click', () => {
     if (!gxBlob) return;
@@ -308,6 +317,11 @@ function fitCamera(reset = true) {
   controls.update();
 }
 
+function updateExtruderLabel() {
+  const label = ui.extruder.value === 'T1' ? 'Left · T1' : 'Right · T0';
+  ui.extruderChoiceLabel.textContent = label;
+}
+
 function applyMaterialPreset() {
   const presets = {
     PLA: { nozzle: 210, bed: 40 },
@@ -325,6 +339,7 @@ function readSettings() {
     return Number.isFinite(value) ? value : fallback;
   };
   const settings = {
+    extruder: ui.extruder.value === 'T1' ? 'T1' : 'T0',
     nozzleTemp: n(ui.nozzleTemp, 210),
     bedTemp: n(ui.bedTemp, 40),
     filamentDiameter: n(ui.filamentDiameter, 1.75),
@@ -355,12 +370,14 @@ function makeCreatorPro2StartGcode(settings) {
   const maxY = Math.max(Math.abs(currentBounds.min.y), Math.abs(currentBounds.max.y));
   const maxZ = currentBounds.max.z;
   const fmt = (value) => Number(value).toFixed(2);
+  const activeTool = settings.extruder;
+  const inactiveTool = activeTool === 'T0' ? 'T1' : 'T0';
   const firstLayerTemp = settings.adhesionType === 'raft' ? settings.nozzleTemp + 5 : settings.nozzleTemp;
   return [
-    `M118 X${fmt(maxX)} Y${fmt(maxY)} Z${fmt(maxZ)} T0`,
+    `M118 X${fmt(maxX)} Y${fmt(maxY)} Z${fmt(maxZ)} ${activeTool}`,
     `M140 S${settings.bedTemp} T0`,
-    `M104 S${firstLayerTemp} T0`,
-    'M104 S0 T1',
+    `M104 S${firstLayerTemp} ${activeTool}`,
+    `M104 S0 ${inactiveTool}`,
     'M107',
     'G90',
     'G28',
@@ -368,15 +385,17 @@ function makeCreatorPro2StartGcode(settings) {
     'G1 Z50.000 F420',
     'G161 X Y F3300',
     'M7 T0',
-    'M6 T0',
-    'M651 S255'
+    `M6 ${activeTool}`,
+    'M651 S255',
+    // FlashForge Creator Pro 2 uses M108 (not a plain T0/T1 line) to activate a tool.
+    `M108 ${activeTool}`
   ].join('\n');
 }
 
-function makeCreatorPro2EndGcode() {
+function makeCreatorPro2EndGcode(settings) {
   return [
     'M107',
-    'M104 S0 T0',
+    `M104 S0 ${settings.extruder}`,
     'M140 S0 T0',
     'G162 Z F1800',
     'G28 X Y',
@@ -395,7 +414,7 @@ function makeOverrides(settings) {
     overrides.push(entry);
   };
 
-  // Creator Pro 2: centered coordinate system, one active right-hand tool (T0).
+  // Creator Pro 2: centered coordinate system with one active nozzle (right T0 or left T1).
   add('machine_width', BUILD_VOLUME.x);
   add('machine_depth', BUILD_VOLUME.y);
   add('machine_height', BUILD_VOLUME.z);
@@ -403,7 +422,7 @@ function makeOverrides(settings) {
   add('machine_gcode_flavor', 'RepRap (Marlin/Sprinter)');
   add('machine_heated_bed', 'true');
   add('machine_start_gcode', makeCreatorPro2StartGcode(settings));
-  add('machine_end_gcode', makeCreatorPro2EndGcode());
+  add('machine_end_gcode', makeCreatorPro2EndGcode(settings));
 
   // General slicing settings.
   add('layer_height', settings.layerHeight);
@@ -423,8 +442,8 @@ function makeOverrides(settings) {
   add('adhesion_type', settings.adhesionType);
   add('initial_layer_print_speed', Math.min(25, settings.printSpeed));
 
-  // The chosen Cura definition has one extruder. Its output is post-processed
-  // into the Creator Pro 2's T0 startup and shutdown dialect above.
+  // Cura slices with one logical extruder; Creator Pro 2's start code activates
+  // the selected physical nozzle (T0=right, T1=left) for this single-tool job.
   add('machine_nozzle_size', 0.4, 'e0');
   add('material_diameter', settings.filamentDiameter, 'e0');
   add('material_print_temperature', settings.nozzleTemp, 'e0');
@@ -492,10 +511,13 @@ async function sliceModel() {
     if (!gcode.trim() || !/\bG[01]\b/i.test(gcode)) throw new Error('The slicer returned an empty or invalid G-code file.');
     const sourceStats = parseGcodeStats(gcode);
     const wasmMeta = sliceResult.metadata || {};
+    const activeMaterialUsage = Number(wasmMeta.material1Usage) || Math.round(sourceStats.filamentVolume) || 0;
     const metadata = {
       printTime: Number(wasmMeta.printTime) || sourceStats.printTime || 0,
-      material1Usage: Number(wasmMeta.material1Usage) || Math.round(sourceStats.filamentVolume) || 0,
-      material2Usage: Number(wasmMeta.material2Usage) || 0
+      // GX stores right-nozzle usage at offset 0x20 and left-nozzle usage at 0x24.
+      material1Usage: settings.extruder === 'T0' ? activeMaterialUsage : 0,
+      material2Usage: settings.extruder === 'T1' ? activeMaterialUsage : 0,
+      activeMaterialUsage
     };
     const headerComments = makeGXComments(settings, metadata, sourceStats);
     const finalGcode = `${headerComments}\n${gcode}`;
@@ -504,9 +526,10 @@ async function sliceModel() {
     rawGcode = finalGcode;
 
     ui.resultTime.textContent = formatDuration(metadata.printTime);
-    ui.resultMaterial.textContent = metadata.material1Usage ? `${(metadata.material1Usage / 1000).toFixed(2)} cm³` : 'See G-code';
+    ui.resultMaterial.textContent = metadata.activeMaterialUsage ? `${(metadata.activeMaterialUsage / 1000).toFixed(2)} cm³` : 'See G-code';
     const layers = sourceStats.layerCount || Math.ceil(currentBounds.max.z / settings.layerHeight);
     ui.resultLayers.textContent = String(layers);
+    ui.resultExtruder.textContent = settings.extruder === 'T1' ? 'Left · T1' : 'Right · T0';
     ui.resultFilename.textContent = outputFileName('.gx');
     ui.resultPanel.hidden = false;
     ui.progressBar.style.width = '100%';
@@ -527,13 +550,20 @@ function makeGXComments(settings, metadata, stats) {
   const now = new Date();
   const timestamp = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}/${String(now.getFullYear()).slice(-2)} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
   const density = settings.material === 'PLA' ? '1.24' : settings.material === 'PETG' ? '1.27' : '1.04';
+  const side = settings.extruder === 'T1' ? 'left' : 'right';
+  const filamentIndex = settings.extruder === 'T1' ? 1 : 0;
+  const firstLayerTemp = settings.nozzleTemp + (settings.adhesionType === 'raft' ? 5 : 0);
   const lines = [
-    `;generated by GX Studio 1.0 ${timestamp}`,
+    `;generated by GX Studio 1.1 ${timestamp}`,
     ';machine_type: Creator Pro 2',
-    `;right_extruder_material: ${settings.material}`,
-    `;right_extruder_material_density: ${density}`,
-    `;filament_diameter0: ${settings.filamentDiameter}`,
-    `;right_extruder_temperature: ${settings.nozzleTemp}`,
+    `;selected_extruder: ${side} (${settings.extruder})`,
+    `;${side}_extruder_material: ${settings.material}`,
+    `;${side}_extruder_material_density: ${density}`,
+    `;filament_diameter${filamentIndex}: ${settings.filamentDiameter}`,
+    `;${side}_extruder_temperature: ${settings.nozzleTemp}`,
+    `;${side}_extruder_temperature_raft0: ${firstLayerTemp}`,
+    ';right_extruder_temperature_reset:',
+    ';left_extruder_temperature_reset:',
     `;layer_height: ${settings.layerHeight}`,
     `;perimeter_shells: ${settings.wallCount}`,
     `;top_solid_layers: ${settings.topLayers}`,
@@ -543,7 +573,6 @@ function makeGXComments(settings, metadata, stats) {
     `;base_print_speed: ${settings.printSpeed}`,
     `;travel_speed: ${settings.travelSpeed}`,
     `;platform_temperature: ${settings.bedTemp}`,
-    `;right_extruder_temperature_raft0: ${settings.nozzleTemp + (settings.adhesionType === 'raft' ? 5 : 0)}`,
     `;layer_count: ${stats.layerCount || Math.ceil(currentBounds.max.z / settings.layerHeight)}`,
     `;estimated_print_time_seconds: ${Math.round(metadata.printTime || 0)}`,
     `;support_enabled: ${settings.supportEnable ? 'true' : 'false'}`,

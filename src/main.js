@@ -80,7 +80,10 @@ let modelScale = 1;
 let gxBlob = null;
 let rawGcode = '';
 let slicerModule = null;
-let toastTimer;\nlet settingsMode = 'easy';\nlet selectedPreset = 'fine';\nlet settingsCustomized = false;
+let toastTimer;
+let settingsMode = 'easy';
+let selectedPreset = 'fine';
+let settingsCustomized = false;
 
 initViewer();
 wireEvents();

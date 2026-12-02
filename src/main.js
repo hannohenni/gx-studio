@@ -6,9 +6,50 @@ import { createGXBlob, formatDuration, parseGcodeStats } from './gx.js';
 import './styles.css';
 
 const BUILD_VOLUME = { x: 200, y: 148, z: 150 };
+
+// Fine is anchored to the user's supplied FlashPrint GX metadata.
+// Standard and Fast are practical starting points, not FlashPrint profile clones.
+const PRINT_PRESETS = {
+  fine: {
+    name: 'Fine',
+    summary: 'Matches the settings recorded in your sample GX: 0.12 mm layers, 3 walls, 4 top/bottom layers, 15% hexagonal infill, 50/70 mm/s, and a raft. Supports are kept enabled.',
+    values: {
+      layerHeight: 0.12, wallCount: 3, topLayers: 4, bottomLayers: 4,
+      infillDensity: 15, infillPattern: 'honeycomb',
+      supportEnable: true, supportType: 'buildplate', supportAngle: 55, supportDensity: 15,
+      adhesionType: 'raft', printSpeed: 50, travelSpeed: 70
+    }
+  },
+  standard: {
+    name: 'Standard',
+    summary: 'A balanced everyday profile: 0.20 mm layers, 3 walls, 15% grid infill, 55 mm/s print speed, supports, and a brim.',
+    values: {
+      layerHeight: 0.20, wallCount: 3, topLayers: 4, bottomLayers: 4,
+      infillDensity: 15, infillPattern: 'grid',
+      supportEnable: true, supportType: 'buildplate', supportAngle: 55, supportDensity: 15,
+      adhesionType: 'brim', printSpeed: 55, travelSpeed: 80
+    }
+  },
+  fast: {
+    name: 'Fast',
+    summary: 'A quicker draft profile: 0.28 mm layers, 2 walls, 10% line infill, 70 mm/s print speed, lighter supports, and a skirt.',
+    values: {
+      layerHeight: 0.28, wallCount: 2, topLayers: 3, bottomLayers: 3,
+      infillDensity: 10, infillPattern: 'lines',
+      supportEnable: true, supportType: 'buildplate', supportAngle: 55, supportDensity: 10,
+      adhesionType: 'skirt', printSpeed: 70, travelSpeed: 100
+    }
+  }
+};
+const PRESET_FIELD_IDS = [
+  'layerHeight', 'wallCount', 'topLayers', 'bottomLayers', 'infillDensity', 'infillPattern',
+  'supportEnable', 'supportType', 'supportAngle', 'supportDensity', 'adhesionType', 'printSpeed', 'travelSpeed'
+];
 const $ = (id) => document.getElementById(id);
 const ui = {
   fileInput: $('fileInput'), chooseFile: $('chooseFile'), dropPrompt: $('dropPrompt'), viewerCard: $('viewerCard'),
+  settingsScroll: $('settingsScroll'), easyModeButton: $('easyModeButton'), advancedModeButton: $('advancedModeButton'),
+  easyProfileArea: $('easyProfileArea'), advancedModeHint: $('advancedModeHint'), presetSummary: $('presetSummary'),
   modelCanvas: $('modelCanvas'), modelActions: $('modelActions'), viewerHud: $('viewerHud'), viewerBottom: $('viewerBottom'),
   modelFileName: $('modelFileName'), modelDimensions: $('modelDimensions'), modelSummary: $('modelSummary'),
   dimX: $('dimX'), dimY: $('dimY'), dimZ: $('dimZ'), fitStatus: $('fitStatus'), fitWarning: $('fitWarning'),
@@ -39,7 +80,7 @@ let modelScale = 1;
 let gxBlob = null;
 let rawGcode = '';
 let slicerModule = null;
-let toastTimer;
+let toastTimer;\nlet settingsMode = 'easy';\nlet selectedPreset = 'fine';\nlet settingsCustomized = false;
 
 initViewer();
 wireEvents();
@@ -170,10 +211,30 @@ function wireEvents() {
   });
   ui.resetView.addEventListener('click', fitCamera);
 
+  ui.easyModeButton.addEventListener('click', () => setSettingsMode('easy'));
+  ui.advancedModeButton.addEventListener('click', () => setSettingsMode('advanced'));
+  document.querySelectorAll('.quality-preset[data-preset]').forEach((button) => {
+    button.addEventListener('click', () => applyPrintPreset(button.dataset.preset));
+  });
+  for (const id of PRESET_FIELD_IDS) {
+    $(id).addEventListener('change', () => {
+      if (settingsMode !== 'advanced') return;
+      settingsCustomized = true;
+      selectedPreset = null;
+      updatePresetDisplay();
+      invalidateSliceOutput('Print settings changed');
+    });
+  }
+  for (const id of ['nozzleTemp', 'bedTemp', 'filamentDiameter']) {
+    $(id).addEventListener('change', () => invalidateSliceOutput('Material settings changed'));
+  }
+  setSettingsMode('easy');
+  applyPrintPreset('fine');
+
   ui.supportEnable.addEventListener('change', () => {
     ui.supportSettings.classList.toggle('disabled', !ui.supportEnable.checked);
   });
-  ui.material.addEventListener('change', applyMaterialPreset);
+  ui.material.addEventListener('change', () => { applyMaterialPreset(); invalidateSliceOutput('Material changed'); });
   ui.extruder.addEventListener('change', () => {
     updateExtruderLabel();
     // Never leave an old GX download visible after changing its selected tool.
@@ -315,6 +376,55 @@ function fitCamera(reset = true) {
   camera.far = Math.max(2000, distance * 20);
   camera.updateProjectionMatrix();
   controls.update();
+}
+
+function setSettingsMode(mode) {
+  settingsMode = mode === 'advanced' ? 'advanced' : 'easy';
+  const advanced = settingsMode === 'advanced';
+  ui.settingsScroll.classList.toggle('easy-mode', !advanced);
+  ui.settingsScroll.classList.toggle('advanced-mode', advanced);
+  ui.easyModeButton.classList.toggle('active', !advanced);
+  ui.advancedModeButton.classList.toggle('active', advanced);
+  ui.easyModeButton.setAttribute('aria-pressed', String(!advanced));
+  ui.advancedModeButton.setAttribute('aria-pressed', String(advanced));
+  ui.easyProfileArea.hidden = advanced;
+  ui.advancedModeHint.hidden = !advanced;
+}
+
+function updatePresetDisplay() {
+  document.querySelectorAll('.quality-preset[data-preset]').forEach((button) => {
+    const active = !settingsCustomized && button.dataset.preset === selectedPreset;
+    button.classList.toggle('selected', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  if (settingsCustomized || !selectedPreset) {
+    ui.presetSummary.textContent = 'Custom advanced settings are active. Choose Fine, Standard, or Fast to replace them with a preset.';
+  } else {
+    ui.presetSummary.textContent = PRINT_PRESETS[selectedPreset].summary;
+  }
+}
+
+function invalidateSliceOutput(reason) {
+  const hadOutput = Boolean(gxBlob || rawGcode || !ui.resultPanel.hidden);
+  gxBlob = null;
+  rawGcode = '';
+  ui.resultPanel.hidden = true;
+  if (currentGeometry && hadOutput) setState(`${reason} — slice again`, '');
+}
+
+function applyPrintPreset(name) {
+  const preset = PRINT_PRESETS[name];
+  if (!preset) return;
+  for (const [id, value] of Object.entries(preset.values)) {
+    const control = $(id);
+    if (control.type === 'checkbox') control.checked = Boolean(value);
+    else control.value = String(value);
+  }
+  ui.supportSettings.classList.toggle('disabled', !ui.supportEnable.checked);
+  selectedPreset = name;
+  settingsCustomized = false;
+  updatePresetDisplay();
+  invalidateSliceOutput(`${preset.name} preset selected`);
 }
 
 function updateExtruderLabel() {
@@ -554,7 +664,7 @@ function makeGXComments(settings, metadata, stats) {
   const filamentIndex = settings.extruder === 'T1' ? 1 : 0;
   const firstLayerTemp = settings.nozzleTemp + (settings.adhesionType === 'raft' ? 5 : 0);
   const lines = [
-    `;generated by GX Studio 1.1 ${timestamp}`,
+    `;generated by GX Studio 1.2 ${timestamp}`,
     ';machine_type: Creator Pro 2',
     `;selected_extruder: ${side} (${settings.extruder})`,
     `;${side}_extruder_material: ${settings.material}`,

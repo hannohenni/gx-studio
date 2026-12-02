@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 
 // Project Pages are hosted under /gx-studio/ rather than the domain root.
 // Keep local development at / and generate explicit project paths in CI.
-const base = process.env.GITHUB_ACTIONS === 'true' ? '/gx-studio/' : '/';
+const base = process.env.GITHUB_ACTIONS === 'true' ? './' : '/';
 
 export default defineConfig({
   base,

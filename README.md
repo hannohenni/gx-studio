@@ -1,6 +1,11 @@
-# GX Studio 1.2
+# GX Studio 1.3
 
-Browser-based STL-to-GX slicer for the FlashForge Creator Pro 2. Choose either the right extruder (T0) or left extruder (T1), preview and position an STL, generate supports, slice locally with Cura WebAssembly, and export a FlashForge GX file.
+Browser-based STL- and 3MF-to-GX slicer for the FlashForge Creator Pro 2. Choose either the right extruder (T0) or left extruder (T1), preview and position a model, generate supports, slice locally with Cura WebAssembly, and export a FlashForge GX file.
+
+## Supported model formats
+
+- **STL** (binary and ASCII), as before.
+- **3MF**: drop a `.3mf` file just like an STL. All build items and objects in the file are merged into a single model on the build plate, with their relative positions and transforms kept, and the model unit (millimetre, centimetre, inch, foot, metre, micrometre) is converted to millimetres. Colours, textures, materials and any print settings stored in the 3MF are ignored — slicing always uses GX Studio's own profiles, and the preview uses the app's single model material. Implicit-function / lattice extension objects are not supported.
 
 ## Easy and Advanced modes
 
@@ -30,4 +35,4 @@ https://hannohenni.github.io/gx-studio/
 2. Run `npm install` in the repository root.
 3. Run `npm run dev` and open the local URL printed by Vite.
 
-STL and G-code processing runs locally in the browser. Review generated G-code in a viewer before printing, and supervise the first print.
+STL, 3MF and G-code processing runs locally in the browser. Review generated G-code in a viewer before printing, and supervise the first print.

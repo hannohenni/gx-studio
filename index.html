@@ -55,6 +55,11 @@
             <div class="viewer-bottom" id="viewerBottom" hidden>
               <span>Drag to orbit</span><span>Scroll to zoom</span><span>Right-drag to pan</span>
             </div>
+            <div class="preview-legend" id="previewLegend" hidden>
+              <span><i class="legend-model"></i>Model</span>
+              <span><i class="legend-support"></i>Supports</span>
+              <span><i class="legend-raft"></i>Raft / adhesion</span>
+            </div>
           </div>
 
           <div class="model-summary" id="modelSummary" hidden>
@@ -207,11 +212,12 @@
         <div class="result-actions">
           <button class="primary-button download-button" id="downloadGX">↓ Download .GX</button>
           <button class="secondary-button" id="downloadGcode">Download raw G-code</button>
+          <label class="preview-toggle"><input type="checkbox" id="showToolpathPreview" checked> Supports &amp; raft in preview</label>
           <span class="result-filename" id="resultFilename">model.gx</span>
         </div>
       </section>
 
-      <footer class="app-footer"><span>GX Studio 1.4</span><span>Local slicing · Cura Engine WebAssembly · FlashForge GX export</span><span>Review every file in a G-code viewer before printing</span></footer>
+      <footer class="app-footer"><span>GX Studio 1.5</span><span>Local slicing · Cura Engine WebAssembly · FlashForge GX export</span><span>Review every file in a G-code viewer before printing</span></footer>
     </div>
 
     <input id="fileInput" type="file" accept=".stl,.3mf,model/stl,application/sla,model/3mf" hidden />

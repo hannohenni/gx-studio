@@ -20,3 +20,11 @@
 .advanced-mode-hint{font-size:10px;line-height:1.55;color:#91a4b4;margin:0}
 .settings-scroll.easy-mode .advanced-only{display:none!important}
 @media(max-width:600px){.mode-card{padding:14px}.mode-head{align-items:flex-start;flex-direction:column}.quality-presets{gap:6px}.quality-preset{padding:9px 7px}.quality-preset .preset-name{font-size:11px}.quality-preset strong,.quality-preset small{font-size:8px}.mode-switch{align-self:stretch}.mode-button{flex:1}}
+.preview-legend{position:absolute;left:15px;bottom:13px;display:flex;gap:13px;padding:8px 12px;border:1px solid rgba(210,226,240,.1);background:rgba(12,18,26,.6);backdrop-filter:blur(10px);border-radius:8px;color:#c4d2df;font-size:9px}
+.preview-legend span{display:flex;align-items:center;gap:5px}
+.preview-legend i{width:14px;height:4px;border-radius:2px;display:inline-block}
+.legend-model{background:#a6c9d0}
+.legend-support{background:#e4572e}
+.legend-raft{background:#e8a13a}
+.preview-toggle{display:flex;align-items:center;gap:7px;color:#b9c9d7;font-size:11px;cursor:pointer}
+.preview-toggle input{accent-color:#208f7b;width:15px;height:15px;cursor:pointer}

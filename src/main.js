@@ -64,7 +64,8 @@ const ui = {
   printSpeed: $('printSpeed'), travelSpeed: $('travelSpeed'), sliceButton: $('sliceButton'), sliceState: $('sliceState'),
   sliceStateText: $('sliceStateText'), progressTrack: $('progressTrack'), progressBar: $('progressBar'), toast: $('toast'),
   resultPanel: $('resultPanel'), resultTime: $('resultTime'), resultMaterial: $('resultMaterial'), resultLayers: $('resultLayers'),
-  resultFilename: $('resultFilename'), resultExtruder: $('resultExtruder'), downloadGX: $('downloadGX'), downloadGcode: $('downloadGcode')
+  resultFilename: $('resultFilename'), resultExtruder: $('resultExtruder'), downloadGX: $('downloadGX'), downloadGcode: $('downloadGcode'),
+  previewLegend: $('previewLegend'), showToolpathPreview: $('showToolpathPreview')
 };
 
 let renderer;
@@ -86,6 +87,8 @@ let toastTimer;
 let settingsMode = 'easy';
 let selectedPreset = 'fine';
 let settingsCustomized = false;
+let toolpathGroup = null;
+let toolpathModelBaseZ = 0;
 
 initViewer();
 wireEvents();
@@ -265,6 +268,7 @@ function wireEvents() {
     gxBlob = null;
     rawGcode = '';
     ui.resultPanel.hidden = true;
+    clearToolpathPreview();
     if (currentGeometry) setState('Extruder changed — slice again', '');
   });
   updateExtruderLabel();
@@ -277,6 +281,7 @@ function wireEvents() {
     if (!rawGcode) return;
     downloadBlob(new Blob([rawGcode], { type: 'text/plain;charset=utf-8' }), outputFileName('.gcode'));
   });
+  ui.showToolpathPreview.addEventListener('change', applyToolpathVisibility);
 }
 
 async function loadModel(file) {
@@ -323,6 +328,7 @@ async function loadModel(file) {
     ui.resultPanel.hidden = true;
     gxBlob = null;
     rawGcode = '';
+    clearToolpathPreview();
     ui.sliceButton.disabled = false;
     refreshTransformedModel();
     if (fitsBuildVolume(currentBounds)) setState('Ready to slice', '');
@@ -336,6 +342,7 @@ async function loadModel(file) {
 
 function refreshTransformedModel() {
   if (!baseGeometry) return;
+  clearToolpathPreview();
   const geometry = baseGeometry.clone();
   geometry.scale(modelScale, modelScale, modelScale);
   geometry.rotateX(rotation.x);
@@ -448,7 +455,93 @@ function invalidateSliceOutput(reason) {
   gxBlob = null;
   rawGcode = '';
   ui.resultPanel.hidden = true;
+  clearToolpathPreview();
   if (currentGeometry && hadOutput) setState(`${reason} — slice again`, '');
+}
+
+// --- Supports & raft preview -------------------------------------------------
+// Cura labels raft layers as negative ;LAYER: numbers with TYPE:SUPPORT, and
+// real supports as TYPE:SUPPORT / SUPPORT-INTERFACE in layers >= 0. Skirt and
+// brim get their own TYPE names. Extrusion moves of those types become colored
+// line segments over the model, and the model is lifted onto the raft so the
+// preview matches the printed stack.
+function clearToolpathPreview() {
+  if (toolpathGroup) {
+    scene.remove(toolpathGroup);
+    toolpathGroup.traverse((child) => {
+      child.geometry?.dispose();
+      child.material?.dispose();
+    });
+    toolpathGroup = null;
+  }
+  toolpathModelBaseZ = 0;
+  if (modelMesh) modelMesh.position.z = 0;
+  if (modelEdges) modelEdges.position.z = 0;
+  ui.previewLegend.hidden = true;
+}
+
+function buildToolpathPreview(gcode, settings) {
+  clearToolpathPreview();
+  const raftPoints = [];
+  const supportPoints = [];
+  let layer = 0;
+  let type = '';
+  let x = 0, y = 0, z = 0, e = 0;
+  let modelBaseZ = null;
+  const num = (line, letter) => {
+    const match = line.match(new RegExp(`\\b${letter}(-?[0-9.]+)`));
+    return match ? Number(match[1]) : null;
+  };
+  for (const rawLine of gcode.split('\n')) {
+    const line = rawLine.trim();
+    if (line.startsWith(';LAYER:')) { layer = Number(line.slice(7)) || 0; continue; }
+    if (line.startsWith(';TYPE:')) { type = line.slice(6).trim(); continue; }
+    if (!/^G[01]\b/.test(line)) continue;
+    const nx = num(line, 'X'), ny = num(line, 'Y'), nz = num(line, 'Z'), ne = num(line, 'E');
+    const px = x, py = y, pz = z;
+    if (nx !== null) x = nx;
+    if (ny !== null) y = ny;
+    if (nz !== null) z = nz;
+    const extruding = ne !== null && ne > e && (nx !== null || ny !== null);
+    if (ne !== null) e = ne;
+    if (!extruding) continue;
+    const isRaft = layer < 0 || type === 'RAFT' || type === 'BRIM' || type === 'SKIRT';
+    const isSupport = !isRaft && type.startsWith('SUPPORT');
+    if (isRaft) raftPoints.push(px, py, pz, x, y, z);
+    else if (isSupport) supportPoints.push(px, py, pz, x, y, z);
+    else if (modelBaseZ === null && layer === 0) modelBaseZ = Math.max(0, z - settings.layerHeight);
+  }
+  const makeLines = (points, color) => {
+    if (!points.length) return null;
+    const maxPoints = 900000;
+    let data = points;
+    if (points.length > maxPoints) {
+      const stride = Math.ceil(points.length / maxPoints / 6) * 6;
+      data = [];
+      for (let i = 0; i < points.length; i += stride) data.push(...points.slice(i, i + 6));
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(data, 3));
+    return new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.92 }));
+  };
+  toolpathGroup = new THREE.Group();
+  const raftLines = makeLines(raftPoints, 0xe8a13a);
+  const supportLines = makeLines(supportPoints, 0xe4572e);
+  if (raftLines) toolpathGroup.add(raftLines);
+  if (supportLines) toolpathGroup.add(supportLines);
+  if (!toolpathGroup.children.length) { toolpathGroup = null; return; }
+  toolpathModelBaseZ = modelBaseZ ?? 0;
+  scene.add(toolpathGroup);
+  applyToolpathVisibility();
+}
+
+function applyToolpathVisibility() {
+  const show = Boolean(toolpathGroup) && ui.showToolpathPreview.checked;
+  if (toolpathGroup) toolpathGroup.visible = show;
+  ui.previewLegend.hidden = !show;
+  const lift = show ? toolpathModelBaseZ : 0;
+  if (modelMesh) modelMesh.position.z = lift;
+  if (modelEdges) modelEdges.position.z = lift;
 }
 
 function applyPrintPreset(name) {
@@ -679,6 +772,7 @@ async function sliceModel() {
     const thumbCanvas = createThumbnailCanvas();
     gxBlob = createGXBlob({ gcode: finalGcode, thumbnailCanvas: thumbCanvas, metadata, settings });
     rawGcode = finalGcode;
+    buildToolpathPreview(gcode, settings);
 
     ui.resultTime.textContent = formatDuration(metadata.printTime);
     ui.resultMaterial.textContent = metadata.activeMaterialUsage ? `${(metadata.activeMaterialUsage / 1000).toFixed(2)} cm³` : 'See G-code';
@@ -709,7 +803,7 @@ function makeGXComments(settings, metadata, stats) {
   const filamentIndex = settings.extruder === 'T1' ? 1 : 0;
   const firstLayerTemp = settings.nozzleTemp + (settings.adhesionType === 'raft' ? 5 : 0);
   const lines = [
-    `;generated by GX Studio 1.4 ${timestamp}`,
+    `;generated by GX Studio 1.5 ${timestamp}`,
     ';machine_type: Creator Pro 2',
     `;selected_extruder: ${side} (${settings.extruder})`,
     `;${side}_extruder_material: ${settings.material}`,

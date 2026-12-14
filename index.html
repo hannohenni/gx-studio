@@ -42,10 +42,10 @@
           <div class="viewer-card" id="viewerCard">
             <div id="dropPrompt" class="drop-prompt">
               <div class="upload-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 16.5v2A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg></div>
-              <h2>Drop an STL or 3MF file here</h2>
+              <h2>Drop an STL, 3MF or GX file here</h2>
               <p>or choose a file from your computer</p>
-              <button class="primary-button" id="chooseFile">Choose STL or 3MF file</button>
-              <div class="file-note">Binary and ASCII STL · 3MF · Processed on this device</div>
+              <button class="primary-button" id="chooseFile">Choose STL, 3MF or GX file</button>
+              <div class="file-note">Binary and ASCII STL · 3MF · GX parameter editor · Processed on this device</div>
             </div>
             <canvas id="modelCanvas" aria-label="3D model preview"></canvas>
             <div class="viewer-hud" id="viewerHud" hidden>
@@ -222,10 +222,47 @@
         </div>
       </section>
 
-      <footer class="app-footer"><span>GX Studio 1.8</span><span>Local slicing · Cura Engine WebAssembly · FlashForge GX export</span><span>Review every file in a G-code viewer before printing</span></footer>
+      <section class="result-panel gx-editor" id="gxEditor" hidden>
+        <div class="result-heading">
+          <div><div class="eyebrow">GX FILE EDITOR</div><h2 id="gxEditorTitle">Edit print parameters</h2></div>
+          <span class="success-pill"><i></i> Model unchanged</span>
+        </div>
+        <p class="gx-editor-info" id="gxEditorInfo">—</p>
+        <div class="gx-editor-grid">
+          <label class="gx-field"><span>Extruder (nozzle)</span>
+            <select id="gxExtruder">
+              <option value="T0">Right · T0</option>
+              <option value="T1">Left · T1</option>
+            </select>
+          </label>
+          <label class="gx-field"><span>Nozzle temperature (°C)</span>
+            <input id="gxNozzleTemp" type="number" min="150" max="280" step="1">
+          </label>
+          <label class="gx-field"><span>First layer / raft temp (°C)</span>
+            <input id="gxFirstLayerTemp" type="number" min="150" max="280" step="1">
+          </label>
+          <label class="gx-field"><span>Bed temperature (°C)</span>
+            <input id="gxBedTemp" type="number" min="0" max="130" step="1">
+          </label>
+          <label class="gx-field"><span>Filament diameter (mm)</span>
+            <input id="gxFilamentDiameter" type="number" min="1" max="3.5" step="0.01">
+          </label>
+          <label class="gx-field"><span>Material</span>
+            <input id="gxMaterial" type="text" maxlength="24">
+          </label>
+        </div>
+        <p class="gx-editor-note">Changing the filament diameter rescales all extrusion values so the printed volume stays the same. Switching the extruder rewrites every tool reference in the file.</p>
+        <div class="result-actions">
+          <button class="primary-button download-button" id="downloadEditedGX">↓ Download edited .GX</button>
+          <button class="secondary-button" id="closeGxEditor">Close editor</button>
+          <span class="result-filename" id="gxEditorFilename">model.gx</span>
+        </div>
+      </section>
+
+      <footer class="app-footer"><span>GX Studio 1.9</span><span>Local slicing · Cura Engine WebAssembly · FlashForge GX export</span><span>Review every file in a G-code viewer before printing</span></footer>
     </div>
 
-    <input id="fileInput" type="file" accept=".stl,.3mf,model/stl,application/sla,model/3mf" hidden />
+    <input id="fileInput" type="file" accept=".stl,.3mf,.gx,model/stl,application/sla,model/3mf" hidden />
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script type="module" src="./src/main.js"></script>
   </body>

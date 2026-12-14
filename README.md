@@ -1,4 +1,4 @@
-# GX Studio 1.6
+# GX Studio 1.7
 
 Browser-based STL- and 3MF-to-GX slicer for the FlashForge Creator Pro 2. Choose either the right extruder (T0) or left extruder (T1), preview and position a model, generate supports, slice locally with Cura WebAssembly, and export a FlashForge GX file.
 
